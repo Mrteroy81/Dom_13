@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#090b0d">
+<title>Дом №13 — пиксельный хоррор</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080a0c;color:#e8e5d8;font-family:monospace;touch-action:none}
+#wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:8px}
+#screen{position:relative;width:min(100vw,66vh);aspect-ratio:3/4;background:#111;box-shadow:0 0 35px #000;image-rendering:pixelated}
+canvas{width:100%;height:100%;image-rendering:pixelated;display:block}
+#hud{position:absolute;inset:0;pointer-events:none;padding:12px;display:flex;flex-direction:column;justify-content:space-between;text-shadow:2px 2px #000}
+#top{display:flex;justify-content:space-between;font-size:clamp(10px,2.7vw,14px);color:#d5d0bd}
+#msg{align-self:center;text-align:center;background:#080a0dcc;padding:8px 10px;max-width:90%;font-size:clamp(10px,2.8vw,14px);line-height:1.4}
+#bottom{display:flex;justify-content:space-between;align-items:end}
+#controls{width:min(100vw,66vh);display:flex;justify-content:space-between;align-items:center;padding:0 8px;gap:12px}
+.pad{display:grid;grid-template-columns:repeat(3,48px);grid-template-rows:repeat(2,43px);gap:4px}
+button{position:relative;z-index:5;border:1px solid #6c6b5b;background:#242820;color:#eee9d9;font: bold 15px monospace;border-radius:5px;touch-action:none;user-select:none}
+.pad button{opacity:.86}.pad .empty{visibility:hidden}
+#act{height:88px;min-width:88px;background:#3a3326;border-color:#a28b62}
+#hint{font-size:10px;color:#969487;text-align:center;max-width:90vw}
+#start{position:absolute;z-index:10;inset:0;background:#080a0cee;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:22px;gap:14px}
+#start h1{font-size:clamp(24px,7vw,38px);letter-spacing:3px;margin:0;color:#d9d2bc}
+#start p{max-width:300px;line-height:1.5;color:#b9b4a5;font-size:13px}
+#start button{padding:13px 22px;font-size:16px;background:#443b2c}
+</style>
+</head>
+<body>
+<div id="wrap">
+ <div id="screen">
+  <canvas id="game" width="240" height="320"></canvas>
+  <div id="hud">
+   <div id="top"><span>ДОМ №13</span><span id="status">КЛЮЧ: НЕТ</span></div>
+   <div id="msg">Найди ключ. Не стой в темноте слишком долго.</div>
+   <div id="bottom"><span id="room">ПРИХОЖАЯ</span><span>◉</span></div>
+  </div>
+  <div id="start">
+   <h1>ДОМ №13</h1>
+   <p>Ты очнулся в незнакомом доме. Найди ключ от входной двери и выберись наружу. Что-то шуршит за стенами…</p>
+   <p>Управление: стрелки — движение и поворот. Кнопка «ДЕЙСТВИЕ» — осмотреться / открыть дверь.</p>
+   <button id="begin">ВОЙТИ В ДОМ</button>
+  </div>
+ </div>
+ <div id="controls">
+  <div class="pad">
+   <button class="empty"></button><button data-key="forward">▲</button><button class="empty"></button>
+   <button data-key="left">◀</button><button data-key="back">▼</button><button data-key="right">▶</button>
+  </div>
+  <button id="act">ДЕЙСТВИЕ</button>
+ </div>
+ <div id="hint">Вейрд проверяет шум, а заметив тебя вблизи, начинает преследование.</div>
+</div>
+<script>
+const c=document.getElementById('game'),x=c.getContext('2d');x.imageSmoothingEnabled=false;
+const msg=document.getElementById('msg'),status=document.getElementById('status'),roomEl=document.getElementById('room');
+let started=false,hasKey=false,won=false,turn=0,steps=0,nearKey=false,nearExit=false;
+let pos={x:0,y:0};
+let monster={x:7,y:1,mode:'idle',target:{x:7,y:1},tick:0};
+let caught=false;
+const map=[
+"#########",
+"#...#...#",
+"#...#K..#",
+"#.......#",
+"###.###.#",
+"#.......#",
+"#.#####.#",
+"#.......#",
+"####E####"
+];
+const cell=1, dirs=[[0,-1],[1,0],[0,1],[-1,0]];
+function tile(a,b){return map[b]?.[a]||'#'}
+function front(){let d=dirs[turn];return {x:Math.round(pos.x+d[0]),y:Math.round(pos.y+d[1])}}
+function canMove(nx,ny){return tile(Math.round(nx),Math.round(ny))!=='#'}
+function move(k){
+ if(!started||won||caught)return;
+ if(k==='left'){turn=(turn+3)%4;steps++}
+ else if(k==='right'){turn=(turn+1)%4;steps++}
+ else {let d=dirs[turn],m=k==='back'?-1:1,nx=pos.x+d[0]*m,ny=pos.y+d[1]*m;if(canMove(nx,ny)){pos.x=nx;pos.y=ny;steps++}}
+ if(k==='forward'||k==='back') makeNoise();
+ check(); monsterStep(); draw();
+}
+function makeNoise(){
+ monster.mode='investigate'; monster.target={x:Math.round(pos.x),y:Math.round(pos.y)};
+ msg.textContent='Шаги разнеслись по дому… Вейрд услышал звук.';
+}
+function monsterStep(){
+ if(!started||won||caught)return;
+ monster.tick++;
+ const dist=Math.hypot(monster.x-pos.x,monster.y-pos.y);
+ if(dist<=0.5){monster.mode='chase';caught=true;msg.textContent='ВЕЙРД ТЕБЯ НАШЁЛ. КОНЕЦ ИГРЫ.';draw();return;}
+ if(monster.mode==='investigate'||monster.mode==='chase'){
+   if(monster.mode==='investigate' && dist<=0.5){monster.mode='chase';}
+   const target=monster.mode==='chase'?{x:Math.round(pos.x),y:Math.round(pos.y)}:monster.target;
+   const options=[[0,-1],[1,0],[0,1],[-1,0]].map(([dx,dy])=>({x:monster.x+dx,y:monster.y+dy})).filter(q=>tile(q.x,q.y)!=='#');
+   options.sort((a,b)=>Math.abs(a.x-target.x)+Math.abs(a.y-target.y)-(Math.abs(b.x-target.x)+Math.abs(b.y-target.y)));
+   if(options.length){monster.x=options[0].x;monster.y=options[0].y;}
+   if(monster.mode==='investigate'&&monster.x===target.x&&monster.y===target.y){monster.mode='idle';msg.textContent='Вейрд проверил место шума. Пока он не заметил тебя.';}
+ }
+ draw();
+}
+function check(){
+ const t=tile(Math.round(pos.x),Math.round(pos.y));
+ if(t==='K'&&!hasKey){hasKey=true;status.textContent='КЛЮЧ: ЕСТЬ';msg.textContent='Ты нашёл старый ключ. Теперь нужно вернуться к выходу.'}
+ if(t==='E'&&hasKey){won=true;msg.textContent='Дверь открылась. Ты выбрался из дома. КОНЕЦ ДЕМО.'}
+ if(t==='E'&&!hasKey)msg.textContent='Входная дверь заперта. Нужен ключ.';
+ const d=front(),f=tile(d.x,d.y);
+ if(f==='#')roomEl.textContent='СТЕНА';
+ else if(f==='K'&&!hasKey)roomEl.textContent='ЧТО-ТО БЛЕСТИТ';
+ else if(f==='E')roomEl.textContent='ВХОДНАЯ ДВЕРЬ';
+ else roomEl.textContent='ТЁМНЫЙ КОРИДОР';
+}
+function action(){
+ if(!started||won||caught)return;
+ let d=front(),f=tile(d.x,d.y);
+ if(f==='K'&&!hasKey){hasKey=true;status.textContent='КЛЮЧ: ЕСТЬ';msg.textContent='Ты поднял ключ. Из глубины дома донёсся скрип…'}
+ else if(f==='E'){if(hasKey){won=true;msg.textContent='Ты открыл дверь и выбрался! КОНЕЦ ДЕМО.'}else msg.textContent='Заперто. Найди ключ в одной из комнат.'}
+ else msg.textContent=['Тишина. Слишком тихо.','Кажется, наверху кто-то прошёл.','Старые стены потрескивают.','Ты слышишь далёкий скрип двери.'][Math.floor(Math.random()*4)];
+ draw();
+}
+function draw(){
+ x.fillStyle='#080a0d';x.fillRect(0,0,240,320);
+ // pixel-art first-person perspective
+ let flicker=(Math.random()<.04)?0.55:1;
+ let d=dirs[turn],side=dirs[(turn+1)%4];
+ const px=Math.round(pos.x),py=Math.round(pos.y);
+ function wallRect(depth,offset,color){
+  let scale=1/(depth+1),w=210*scale,h=280*scale;
+  let cx=120+offset*scale*95,cy=160;
+  x.fillStyle=color;x.fillRect(cx-w/2,cy-h/2,w,h);
+  x.strokeStyle='#090a0b';x.lineWidth=2;x.strokeRect(cx-w/2,cy-h/2,w,h);
+  x.fillStyle='#161b1a';x.fillRect(cx-w/2,cy+h/2-9*scale,w,9*scale);
+  x.fillStyle='#282821';x.fillRect(cx-w/2,cy-h/2,w,5*scale);
+ }
+ // floor and ceiling
+ x.fillStyle='#24221b';x.fillRect(0,190,240,130);
+ for(let i=0;i<6;i++){x.strokeStyle='#343027';x.beginPath();x.moveTo(120,190);x.lineTo(i*48,320);x.stroke()}
+ x.fillStyle='#111719';x.fillRect(0,0,240,190);
+ // corridor walls
+ x.fillStyle='#34352d';x.beginPath();x.moveTo(0,0);x.lineTo(68,70);x.lineTo(68,210);x.lineTo(0,320);x.fill();
+ x.fillStyle='#292d29';x.beginPath();x.moveTo(240,0);x.lineTo(172,70);x.lineTo(172,210);x.lineTo(240,320);x.fill();
+ x.fillStyle='#171b1b';x.fillRect(68,70,104,140);
+ // perspective lines
+ x.strokeStyle='#555044';x.beginPath();x.moveTo(0,0);x.lineTo(68,70);x.moveTo(240,0);x.lineTo(172,70);x.moveTo(0,320);x.lineTo(68,210);x.moveTo(240,320);x.lineTo(172,210);x.stroke();
+ // visible forward object
+ let tx=px+d[0],ty=py+d[1],t=tile(tx,ty);
+ if(t==='#'){
+  x.fillStyle='#414139';x.fillRect(78,83,84,124);x.fillStyle='#30332e';x.fillRect(84,90,72,110);
+  x.fillStyle='#5c5749';x.fillRect(116,139,8,8);
+ }else{
+  x.fillStyle='#151a19';x.fillRect(78,82,84,125);
+  if(t==='K'&&!hasKey){x.fillStyle='#c9a95c';x.fillRect(115,155,10,5);x.fillRect(119,151,3,13);x.fillStyle='#f0d98a';x.fillRect(116,153,2,2)}
+  if(t==='E'){x.fillStyle='#4b3929';x.fillRect(88,80,64,130);x.fillStyle='#8c7549';x.fillRect(139,145,5,5);x.fillStyle='#bba67b';x.fillRect(98,89,44,110)}
+ }
+ // creepy silhouette sometimes appears far behind side opening
+ if(!caught && Math.hypot(monster.x-px,monster.y-py)<4){
+   let scale=Math.max(.35,1-Math.hypot(monster.x-px,monster.y-py)/5);
+   x.fillStyle='#050607';x.fillRect(110-10*scale,112,20*scale,72*scale);x.fillRect(102-14*scale,91,36*scale,20*scale);
+ }
+ if(caught){x.fillStyle='#080a0ddd';x.fillRect(0,0,240,320);x.fillStyle='#eee';x.font='12px monospace';x.textAlign='center';x.fillText('ВЕЙРД ТЕБЯ НАШЁЛ',120,155);x.fillText('КОНЕЦ ДЕМО',120,174)}
+ // flashlight vignette and flicker
+ let g=x.createRadialGradient(120,155,25,120,155,180);g.addColorStop(0,`rgba(0,0,0,${0.05+(1-flicker)*.5})`);g.addColorStop(1,'rgba(0,0,0,.78)');x.fillStyle=g;x.fillRect(0,0,240,320);
+ // grain pixels
+ for(let i=0;i<90;i++){x.fillStyle=`rgba(210,210,190,${Math.random()*.06})`;x.fillRect(Math.random()*240,Math.random()*320,1,1)}
+ if(won){x.fillStyle='#080a0ddd';x.fillRect(0,0,240,320);x.fillStyle='#e8dfc7';x.font='12px monospace';x.textAlign='center';x.fillText('ТЫ ВЫБРАЛСЯ',120,155);x.fillText('КОНЕЦ ДЕМО',120,174)}
+}
+document.querySelectorAll('[data-key]').forEach(b=>{
+ let timer=null;const k=b.dataset.key;
+ b.addEventListener('pointerdown',e=>{e.preventDefault();move(k);timer=setInterval(()=>move(k),190)});
+ ['pointerup','pointercancel','pointerleave'].forEach(ev=>b.addEventListener(ev,()=>clearInterval(timer)));
+});
+document.getElementById('act').addEventListener('pointerdown',e=>{e.preventDefault();action()});
+let monsterTimer=null;
+function startGame(e){
+ if(e){e.preventDefault();e.stopPropagation();}
+ if(started)return;
+ started=true;
+ const overlay=document.getElementById('start');
+ overlay.style.display='none';
+ msg.textContent='Найди ключ. Вейрд реагирует на твои шаги.';
+ if(!monsterTimer) monsterTimer=setInterval(monsterStep,1100);
+ draw();
+}
+const beginButton=document.getElementById('begin');
+beginButton.addEventListener('click',startGame);
+beginButton.addEventListener('touchend',startGame,{passive:false});
+beginButton.addEventListener('pointerup',startGame);
+
+pos={x:1,y:1};draw();
+</script>
+</body></html>
